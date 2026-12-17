@@ -1,0 +1,4 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/vibrograph_cobalt"/>
+    <foreground android:drawable="@drawable/vibrograph_mark"/>
+</adaptive-icon>
