@@ -32,6 +32,29 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         registerVisionLabels(flutterEngine.dartExecutor.binaryMessenger)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vibrograph/student")
+            .setMethodCallHandler { call, result ->
+                if (call.method != "listen") {
+                    result.notImplemented()
+                } else if (speechResult != null) {
+                    result.error("SPEECH_BUSY", null, null)
+                } else {
+                    speechResult = result
+                    try {
+                        startActivityForResult(
+                            Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                                .putExtra(RecognizerIntent.EXTRA_PROMPT, "Which diagram would you like to explore?")
+                                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en")
+                                .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1),
+                            4013
+                        )
+                    } catch (error: android.content.ActivityNotFoundException) {
+                        speechResult = null
+                        result.error("SPEECH_UNAVAILABLE", null, null)
+                    }
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vibrograph/pdf")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
