@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "diagrams": [
+    {
+      "id": "heart",
+      "title": "Human heart",
+      "chapter": "Life processes",
+      "subject": "Biology",
+      "aliases": [
+        "heart",
+        "human heart anatomy",
+        "cardiac anatomy",
+        "heart anatomy"
+      ],
+      "grades": [
+        "7",
+        "10"
+      ],
+      "file": "heart.v1.json",
+      "demo": true
+    },
+    {
+      "id": "plant-cell",
+      "title": "Plant cell",
+      "chapter": "Cell structure",
+      "subject": "Biology",
+      "aliases": [
+        "plant cell",
+        "cell structure",
+        "vacuole"
+      ],
+      "grades": [
+        "8",
+        "9"
+      ],
+      "file": "plant-cell.v1.json",
+      "demo": true
+    },
+    {
+      "id": "water-cycle",
+      "title": "Water cycle",
+      "chapter": "Water and atmosphere",
+      "subject": "Earth Science",
+      "aliases": [
+        "water cycle",
+        "hydrologic cycle",
+        "rain cycle"
+      ],
+      "grades": [
+        "6",
+        "7"
+      ],
+      "file": "water-cycle.v1.json",
+      "demo": true
+    }
+  ]
+}
