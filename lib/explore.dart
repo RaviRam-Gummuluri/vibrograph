@@ -51,6 +51,7 @@ class _ExploreScreenState extends State<ExploreScreen>
   int _hit = 0;
   int _started = 0;
   int? _lastTwoFingerTap;
+  ({int time, int region, Offset point})? _lastPartTap;
   int _contactCount = 0;
   int _initialHit = 0;
   bool _moved = false;
@@ -232,11 +233,34 @@ class _ExploreScreenState extends State<ExploreScreen>
         _contacts.isNotEmpty && _contacts.keys.first == event.pointer;
     final origin = _contacts.remove(event.pointer);
     if (origin == null) return;
+    final tappedRegion = _hit;
     if ((event.localPosition - origin).distance > 18) _moved = true;
     if (wasPrimary || cancelled) _setHit(0);
     if (cancelled) _moved = true;
     if (_contacts.isNotEmpty) return;
     final now = _clock.elapsedMilliseconds;
+    if (!_moved &&
+        _contactCount == 1 &&
+        tappedRegion > 0 &&
+        _initialHit == tappedRegion &&
+        now - _started < 260) {
+      final last = _lastPartTap;
+      if (last != null &&
+          last.region == tappedRegion &&
+          (last.point - origin).distance <= 32 &&
+          _started - last.time < 400) {
+        _lastPartTap = null;
+        unawaited(
+          widget.speak(
+            '${widget.diagram.nameOf(tappedRegion)}. ${_partDetails(tappedRegion)}',
+          ),
+        );
+      } else {
+        _lastPartTap = (time: now, region: tappedRegion, point: origin);
+      }
+    } else {
+      _lastPartTap = null;
+    }
     if (!_moved && _contactCount == 2 && now - _started < 260) {
       final last = _lastTwoFingerTap;
       if (last != null && _started - last < 400) {
@@ -252,6 +276,7 @@ class _ExploreScreenState extends State<ExploreScreen>
   void _stop() {
     _contacts.clear();
     _lastTwoFingerTap = null;
+    _lastPartTap = null;
     _setHit(0);
   }
 
@@ -447,7 +472,7 @@ class _ExploreScreenState extends State<ExploreScreen>
                     ),
                   ),
                 const Text(
-                  'Trace the diagram. Pause for a name.',
+                  'Trace the diagram. Pause for a name, or double-tap a part for its description.',
                 ),
                 const SizedBox(height: 12),
                 Expanded(child: _touchSurface()),
@@ -497,7 +522,7 @@ class _ExploreScreenState extends State<ExploreScreen>
             onPressed: () => unawaited(
               widget.speak(
                 id == null
-                    ? 'Trace the diagram. Pause for a name.'
+                    ? 'Trace the diagram. Pause for a name or double tap a part for its description.'
                     : '${widget.diagram.nameOf(id)}. ${_partDetails(id)}',
               ),
             ),
