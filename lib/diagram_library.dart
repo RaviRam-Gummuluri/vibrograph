@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'atomic_file.dart';
 import 'diagram.dart';
 
 typedef SavedDiagram = ({String title, Diagram diagram});
@@ -118,15 +119,4 @@ SavedDiagram _decode(Uint8List compressed) {
       printedLabels: (map['printed'] as List).cast<String>(),
     ),
   );
-}
-
-Future<void> atomicWrite(File file, List<int> bytes) async {
-  final staging = await file.parent.createTemp('.write-');
-  try {
-    final temporary = File('${staging.path}/content');
-    await temporary.writeAsBytes(bytes, flush: true);
-    await temporary.rename(file.path);
-  } finally {
-    await staging.delete(recursive: true);
-  }
 }
