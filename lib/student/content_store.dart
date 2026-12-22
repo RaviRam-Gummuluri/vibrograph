@@ -29,4 +29,33 @@ class ContentStore {
     await atomicWrite(file(name), sealed);
   }
 
+  Future<void> migrate() async {
+    await for (final entry in directory.list(followLinks: false)) {
+      if (entry is! File) continue;
+      final name = entry.uri.pathSegments.last;
+      if (RegExp(
+        r'^(catalog|(?:demo|published)-[a-z0-9][a-z0-9.-]*)\.json\.part$',
+      ).hasMatch(name)) {
+        await entry.delete();
+        continue;
+      }
+      if (!RegExp(
+        r'^(catalog|(?:demo|published)-[a-z0-9][a-z0-9.-]*)\.json$',
+      ).hasMatch(name))
+        continue;
+      // An interrupted migration may already have committed the ciphertext.
+      // Preserve that copy if it can be authenticated.
+      var committed = false;
+      if (await file(name).exists()) {
+        try {
+          await read(name);
+          committed = true;
+        } on PlatformException {
+          // Recover from the remaining original.
+        }
+      }
+      if (!committed) await write(name, await entry.readAsBytes());
+      await entry.delete();
+    }
+  }
 }

@@ -43,6 +43,7 @@ class StudentCatalog {
       );
     }
     final catalog = StudentCatalog(directory, remote: url);
+    await catalog._content.migrate();
     return catalog;
   }
 
