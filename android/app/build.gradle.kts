@@ -60,6 +60,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     if (visionBuild) implementation("com.google.ai.edge.litertlm:litertlm-android:0.16.1")
 }
 
