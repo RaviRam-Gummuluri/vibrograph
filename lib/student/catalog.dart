@@ -9,12 +9,15 @@ import 'package:flutter/services.dart';
 import '../atomic_file.dart';
 import '../diagram.dart';
 import 'catalog_models.dart';
+import 'content_store.dart';
 import 'published_diagram.dart';
 export 'catalog_models.dart';
 export 'published_diagram.dart';
 
 class StudentCatalog {
-  StudentCatalog(this.directory, {required this.remote});
+  StudentCatalog(this.directory, {required this.remote})
+    : _content = ContentStore(directory);
+  final ContentStore _content;
   final Directory directory;
   final Uri? remote;
   final _inFlight = <String, Future<Diagram>>{};
@@ -49,17 +52,17 @@ class StudentCatalog {
       final index = await rootBundle.loadString('${_assets}catalog.json');
       return (items: parseCatalogIndex(index), current: true, online: false);
     }
-    final cache = File('${directory.path}/catalog.json');
+    const cache = 'catalog.json';
     try {
       final bytes = await _download(server.resolve('catalog.json'), 512 * 1024);
       final items = parseCatalogIndex(utf8.decode(bytes));
-      await atomicWrite(cache, bytes);
+      await _content.write(cache, bytes);
       return (items: items, current: true, online: true);
     } catch (_) {
-      if (await cache.exists()) {
+      if (await _content.file(cache).exists()) {
         try {
           return (
-            items: parseCatalogIndex(utf8.decode(await cache.readAsBytes())),
+            items: parseCatalogIndex(utf8.decode(await _content.read(cache))),
             current: false,
             online: true,
           );
@@ -112,20 +115,21 @@ class StudentCatalog {
     utf8.encode(jsonEncode({'name': profile.name, 'speed': profile.speed})),
   );
 
-  File _file(CatalogItem item) => File('${directory.path}/${remote == null ? "demo" : "published"}-${item.file}');
+  String _file(CatalogItem item) =>
+      '${remote == null ? "demo" : "published"}-${item.file}';
 
   Future<bool> downloaded(CatalogItem item) =>
-      _file(item).exists();
+      _content.file(_file(item)).exists();
 
   Future<Diagram> get(CatalogItem item) {
     return _inFlight.putIfAbsent(item.file, () async {
       try {
         final file = _file(item);
-        if (await file.exists()) {
+        if (await _content.file(file).exists()) {
           try {
             return await compute(
               decodePublishedDiagram,
-              await file.readAsBytes(),
+              await _content.read(file),
             );
           } catch (_) {
             // Retry a damaged package from its original source.
@@ -138,7 +142,7 @@ class StudentCatalog {
               )
             : await _download(server.resolve(item.file), _maxItemBytes);
         final diagram = await compute(decodePublishedDiagram, bytes);
-        await atomicWrite(file, bytes);
+        await _content.write(file, bytes);
         return diagram;
       } finally {
         _inFlight.remove(item.file);
