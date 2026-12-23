@@ -91,8 +91,8 @@ For hardware acceptance testing, verify TalkBack navigation, diagram tracing, sp
 | Workflow | Trigger | Outcome |
 | --- | --- | --- |
 | [test.yml](.github/workflows/test.yml) | PR opened, updated, reopened or marked ready | Formatting, static analysis, Flutter tests, native tests and preview APK |
-| [release.yml](.github/workflows/release.yml) | Developer manually runs Release on the default branch | Tests, production-signed APK, GitHub tag/release and automatic version bump |
-| [publish.yml](.github/workflows/publish.yml) | Developer manually supplies a stable version | Verified Uptodown upload candidate and direct APK link |
+| [release.yml](.github/workflows/release.yml) | Developer manually runs Release on the default branch | Create a version tag and automatically bump the development version |
+| [publish.yml](.github/workflows/publish.yml) | Developer manually supplies an existing version | Test and build the tagged code, then publish a signed stable GitHub Release for Obtainium |
 
 Set the optional repository Actions variable `VIBROGRAPH_CATALOG_URL` to a hosted catalogue URL when published content is available. An empty value uses the bundled demo catalogue.
 
@@ -112,7 +112,7 @@ git push -u origin main
 
 The ignore rules keep local APKs, build caches, SDK paths, credentials and signing keys out of the repository. The Gradle wrapper, Flutter lockfile, source, demo assets and tests are tracked.
 
-### Publish signed APK releases
+### Configure production signing
 
 Use a stable private Android signing key so users can install updates over previous production releases. Create one locally and keep a secure backup.
 
@@ -135,40 +135,29 @@ On PowerShell, locally obtain the encoded keystore with `[Convert]::ToBase64Stri
 
 `pubspec.yaml` is the single source of truth for the app version. Flutter converts `version: 1.5.0+10` into Android versionName `1.5.0` and a build-derived versionCode.
 
-Open **Actions > Release > Run workflow** on the default branch. The workflow reads the version from the checked-out commit, reruns Test, builds the signed APK, creates the corresponding GitHub tag and publishes the release with its checksum. No manual tag is required. Select the optional prerelease checkbox for experimental versions.
+Open **Actions > Release > Run workflow** on the default branch. The workflow reads the version from the current commit and creates its corresponding GitHub tag. For example, `1.5.0+10` creates `v1.5.0`. It then increments the patch and build numbers to `1.5.1+11` and commits the bump. A tag is a snapshot of the versioned source. Students receive updates only when that tag has been published as a stable GitHub Release.
 
-After GitHub publication succeeds, the workflow automatically increments the patch and build numbers in `pubspec.yaml` and commits the bump. For example, releasing `1.5.0+10` creates `v1.5.0` and advances development to `1.5.1+11`. To plan a major or minor release, edit that version intentionally in a PR while keeping the build number increasing.
+If direct commits to the default branch are blocked, the workflow creates a version-bump PR instead. Enable **Settings > Actions > General > Allow GitHub Actions to create and approve pull requests** for this fallback, and approve its CI run if GitHub requests approval. Merge the bump PR before creating the next tag. A repeat run can recover a tag whose version bump did not finish. To plan a major or minor version, edit `pubspec.yaml` intentionally in a PR while keeping the build number increasing.
 
-If direct commits to the default branch are blocked, the workflow creates a version-bump PR instead. Enable **Settings > Actions > General > Allow GitHub Actions to create and approve pull requests** if using this fallback, and approve its CI run if GitHub requests approval. Merge the bump PR before releasing again. A repeat run can recover a successful GitHub release whose bump failed without publishing the same tag twice.
+### Publish an approved version
 
-### Uptodown marketplace releases
+Once a version is ready for distribution, open **Actions > Publish > Run workflow** on the default branch. Enter an existing version such as `1.5.0` or `v1.5.0`.
 
-Uptodown is our chosen public Android marketplace. Developer registration and publishing are free. Only a developer-approved, production-signed GitHub release should be submitted to the store.
+The workflow checks out the exact tagged commit, verifies its version and runs Flutter and native encryption tests. It builds a production-signed ARM64 APK, verifies the signature and Android package identity, checks that the signing certificate matches and the version code increases relative to the previous stable release, then publishes the GitHub Release with `VibroGraph-arm64.apk` and `SHA256SUMS.txt`.
 
-1. Create and verify an account in the [Uptodown Developers Console](https://www.uptodown.dev/).
-2. Run Release for the current version. After device acceptance testing, mark the chosen GitHub release stable if it was initially a prerelease.
-3. Open **Actions > Publish to Uptodown > Run workflow** and enter the stable version (for example `1.5.0`). This checks the downloaded APK's checksum, signature, application ID and version.
-4. Download the **VibroGraph-Uptodown-v…** artifact. Submit its APK using **Add new app** for the first listing or **Apps > Edit > Files > Add new version** for an update.
-5. In App versions, enable **Disable uploads by Uptodown editors** so only our team decides when to submit updates. Uptodown reviews submissions before they become available.
+Signing secrets are needed only for Publish. The workflow retries incomplete draft publications and leaves completed releases intact. A published release becomes available to users through Obtainium; intervening tags never appear as installable app releases.
 
-Publishing to Uptodown is a separate manual action. The workflow prepares the selected APK and direct download URL without uploading it to the marketplace. In Uptodown, the URL option can be used for public GitHub repositories. The current release artifact targets ARM64 phones. Keep the same application ID and production signing key, and increment the Android version code for every new public release.
+### Install and receive updates through Obtainium
 
-Students who install the official Uptodown Android app can manage updates from its Updates section and enable update downloads. Android may prompt them to confirm installation. Existing hackathon installations use the local debug certificate, so the first production-key installation requires a one-time reinstall. Subsequent signed updates preserve the app's local data.
+[Obtainium](https://github.com/ImranR98/Obtainium) is an open-source Android app updater that installs apps directly from GitHub Releases and checks for new versions.
 
-Official guides: [Publish an app](https://support.uptodown.com/hc/en-us/articles/360053260491), [Update an app](https://support.uptodown.com/hc/en-us/articles/360061457991), [Automatic update downloads](https://support.uptodown.com/hc/en-us/articles/33301154697613).
+1. Install Obtainium from its [official releases page](https://github.com/ImranR98/Obtainium/releases/latest).
+2. Open Obtainium and select **Add App**.
+3. Enter the VibroGraph repository URL, `https://github.com/RaviRam-Gummuluri/vibrograph`.
+4. Leave prereleases disabled, add the app and select Install.
+5. Enable notifications and update checking in Obtainium to receive notices when a new approved release is available. Android may ask for installation permission or confirmation.
 
-#### First listing
-
-- App name: VibroGraph
-- Category: Education
-- Package name: org.vibrograph.vibrograph
-- Short description: Explore textbook diagrams through touch, vibration and speech.
-
-Suggested full description:
-
-VibroGraph helps blind and low-vision students explore textbook diagrams on Android phones. Students choose a class and subjects, find diagrams by voice or text, and move a finger across the original image to feel boundaries and parts through vibration. Pausing on a part speaks its name, while double-tapping reads a fuller description. Downloaded diagrams can be explored offline with an installed English voice. The app also offers an accessible region list for learning at your own pace.
-
-Prepare actual app screenshots, a square app icon, publisher information and a privacy policy before submission. The bundled demo content still needs subject-matter review before the public release.
+The repository must be accessible to students, and the first stable signed release must exist before adding VibroGraph. The APK targets ARM64 Android phones. Keep the application ID and production signing key consistent across releases. Existing hackathon installations use the debug signing key, so installing the first production-signed build requires a one-time reinstall. Subsequent production updates preserve local app data.
 
 ## Experimental authoring prototype
 

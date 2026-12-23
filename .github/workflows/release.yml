@@ -2,11 +2,6 @@ name: Release
 
 on:
   workflow_dispatch:
-    inputs:
-      prerelease:
-        description: Mark this GitHub release as experimental
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -16,26 +11,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  validate:
+  tag:
     runs-on: ubuntu-latest
-    steps:
-      - name: Require the default branch
-        env:
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" || {
-            echo "Run Release from the repository's default branch."
-            exit 1
-          }
-
-  test:
-    needs: validate
-    uses: ./.github/workflows/test.yml
-
-  release:
-    needs: test
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: write
@@ -45,13 +23,19 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      VIBROGRAPH_CATALOG_URL: ${{ vars.VIBROGRAPH_CATALOG_URL }}
     steps:
+      - name: Require the default branch
+        run: |
+          test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" || {
+            echo "Run Release from the repository's default branch."
+            exit 1
+          }
+
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Read version and check release state
+      - name: Create version tag
         id: version
         run: |
           version=$(sed -n 's/^version: //p' pubspec.yaml)
@@ -67,78 +51,24 @@ jobs:
           next="$major.$minor.$((patch + 1))+$((build + 1))"
           printf 'current=%s\ntag=%s\nnext=%s\n' "$version" "$tag" "$next" >> "$GITHUB_OUTPUT"
 
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > release-state.json; then
-            # Recover a completed publication whose version bump did not finish.
-            git fetch origin "refs/tags/$tag:refs/tags/$tag"
+          git fetch origin "$DEFAULT_BRANCH" --tags
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            # Recover a tag creation whose version bump did not finish.
             git merge-base --is-ancestor "$tag^{commit}" "$GITHUB_SHA"
-            released_version=$(git show "$tag:pubspec.yaml" | sed -n 's/^version: //p')
-            test "$released_version" = "$version"
-            jq -e '(.isDraft | not) and ([.assets[].name] | index("VibroGraph-arm64.apk") != null) and ([.assets[].name] | index("SHA256SUMS.txt") != null)' release-state.json
-            echo "published=true" >> "$GITHUB_OUTPUT"
-          else
-            git fetch origin "$DEFAULT_BRANCH"
-            test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA" || {
-              echo "The default branch advanced. Start Release again from its latest commit."
+            tagged_version=$(git show "$tag:pubspec.yaml" | sed -n 's/^version: //p')
+            test "$tagged_version" = "$version" || {
+              echo "The existing tag has a different build number."
               exit 1
             }
-            if git show-ref --verify --quiet "refs/tags/$tag"; then
-              test "$(git rev-parse "$tag^{commit}")" = "$GITHUB_SHA" || {
-                echo "The version tag already points to a different commit."
-                exit 1
-              }
-            fi
-            echo "published=false" >> "$GITHUB_OUTPUT"
+            echo "Tag $tag already exists. Resuming version bump."
+          else
+            test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA" || {
+              echo "The default branch advanced. Run Release again from its latest commit."
+              exit 1
+            }
+            git tag "$tag" "$GITHUB_SHA"
+            git push origin "refs/tags/$tag"
           fi
-
-      - uses: ./.github/actions/setup-android
-        if: steps.version.outputs.published == 'false'
-
-      - name: Build signed APK
-        if: steps.version.outputs.published == 'false'
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          VIBROGRAPH_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
-          VIBROGRAPH_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          VIBROGRAPH_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          test -n "$KEYSTORE_BASE64" && test -n "$VIBROGRAPH_STORE_PASSWORD" && test -n "$VIBROGRAPH_KEY_ALIAS" && test -n "$VIBROGRAPH_KEY_PASSWORD" || {
-            echo "Configure the four Android signing secrets before releasing."
-            exit 1
-          }
-          umask 077
-          export VIBROGRAPH_KEYSTORE_PATH="$RUNNER_TEMP/vibrograph-release.jks"
-          trap 'rm -f "$VIBROGRAPH_KEYSTORE_PATH"' EXIT
-          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$VIBROGRAPH_KEYSTORE_PATH"
-          flutter build apk --release --target-platform=android-arm64 --split-per-abi --no-pub --dart-define=VIBROGRAPH_CATALOG_URL="$VIBROGRAPH_CATALOG_URL"
-
-      - name: Verify and stage signed APK
-        if: steps.version.outputs.published == 'false'
-        run: |
-          apk=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
-          mkdir -p dist
-          cp "$apk" dist/VibroGraph-arm64.apk
-          (cd dist && sha256sum VibroGraph-arm64.apk > SHA256SUMS.txt)
-
-      - name: Publish GitHub release
-        if: steps.version.outputs.published == 'false'
-        env:
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
-          PRERELEASE: ${{ inputs.prerelease }}
-        run: |
-          git fetch origin "$DEFAULT_BRANCH"
-          test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA" || {
-            echo "The default branch advanced during the build; run Release again."
-            exit 1
-          }
-          git fetch --tags origin
-          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
-            test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$GITHUB_SHA"
-          fi
-          flags=()
-          if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease); fi
-          gh release create "$RELEASE_TAG" "${flags[@]}" dist/VibroGraph-arm64.apk dist/SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --generate-notes
 
       - name: Bump development version
         env:
@@ -161,9 +91,9 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add pubspec.yaml
-          git commit -m "chore: bump version to $NEXT_VERSION after $RELEASE_TAG"
+          git commit -m "chore: bump version to $NEXT_VERSION after tagging $RELEASE_TAG"
           if git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"; then
-            printf 'Released %s and bumped pubspec.yaml to %s.\n' "$RELEASE_TAG" "$NEXT_VERSION" >> "$GITHUB_STEP_SUMMARY"
+            printf 'Tagged %s and bumped pubspec.yaml to %s.\n' "$RELEASE_TAG" "$NEXT_VERSION" >> "$GITHUB_STEP_SUMMARY"
           else
             # Respect required PR reviews and branch protection.
             bump_branch="automation/version-$RELEASE_TAG"
@@ -181,7 +111,7 @@ jobs:
             if [[ -z "$existing" ]]; then
               gh pr create --repo "$GITHUB_REPOSITORY" --head "$bump_branch" --base "$DEFAULT_BRANCH" \
                 --title "chore: bump version to $NEXT_VERSION" \
-                --body "Release $RELEASE_TAG succeeded. Merge this version bump before the next release."
+                --body "Tag $RELEASE_TAG was created. Merge this version bump before the next release."
             fi
-            printf 'Released %s. Merge the version bump PR to advance to %s.\n' "$RELEASE_TAG" "$NEXT_VERSION" >> "$GITHUB_STEP_SUMMARY"
+            printf 'Tagged %s. Merge the version bump PR to advance to %s.\n' "$RELEASE_TAG" "$NEXT_VERSION" >> "$GITHUB_STEP_SUMMARY"
           fi
