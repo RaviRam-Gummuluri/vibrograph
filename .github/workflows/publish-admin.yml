@@ -63,7 +63,15 @@ jobs:
           admin_url="${ADMIN_URL%/}"
 
           vercel pull --yes --environment=production
-          vercel build --prod
+          npm --prefix apps/admin run build
+          test -s apps/admin/dist/index.html
+          mkdir -p .vercel/output/static
+          cp -a apps/admin/dist/. .vercel/output/static/
+          jq '{version: 3, routes: [.headers[] | {
+            src: ("^" + (.source | sub("[.]json$"; "[.]json")) + "$"),
+            headers: (.headers | map({key: .key, value: .value}) | from_entries),
+            continue: true
+          }]}' apps/admin/vercel.json > .vercel/output/config.json
           test "$(jq -er .version .vercel/output/static/version.json)" = "$RELEASE_VERSION"
           test "$(jq -er .apiUrl .vercel/output/static/version.json)" = "$VITE_API_URL"
           url=$(vercel deploy --prebuilt --prod --yes)
