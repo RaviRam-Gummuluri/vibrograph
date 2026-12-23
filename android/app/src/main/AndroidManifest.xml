@@ -2,7 +2,7 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <application
-        android:label="${vibrographLabel}"
+        android:label="VibroGraph"
         android:name="${applicationName}"
         android:allowBackup="false"
         android:fullBackupContent="false"
