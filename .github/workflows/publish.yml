@@ -1,0 +1,68 @@
+name: Publish to Uptodown
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing stable GitHub release version (for example 1.5.1)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - name: Select approved release
+        run: |
+          RELEASE_TAG="v${RELEASE_VERSION#v}"
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "Enter a release version such as 1.5.1."
+            exit 1
+          }
+          printf 'RELEASE_TAG=%s\n' "$RELEASE_TAG" >> "$GITHUB_ENV"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft,isPrerelease,tagName |
+            jq -e --arg tag "$RELEASE_TAG" '.tagName == $tag and (.isDraft | not) and (.isPrerelease | not)'
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern VibroGraph-arm64.apk --pattern SHA256SUMS.txt --dir dist
+          (cd dist && sha256sum --check SHA256SUMS.txt)
+
+      - name: Verify APK identity and signature
+        run: |
+          sdkmanager "build-tools;35.0.0"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          apk=dist/VibroGraph-arm64.apk
+          "$tools/apksigner" verify --print-certs "$apk" > dist/signature.txt
+          if grep -Fq 'CN=Android Debug' dist/signature.txt; then
+            echo "A production-signed APK is required."
+            exit 1
+          fi
+          package=$("$tools/aapt" dump badging "$apk" | sed -n '/^package:/p')
+          grep -Fq "name='org.vibrograph.vibrograph'" <<< "$package"
+          grep -Fq "versionName='${RELEASE_TAG#v}'" <<< "$package"
+          printf '%s\n' "$package" > dist/package.txt
+
+      - name: Prepare upload instructions
+        run: |
+          printf '# Uptodown candidate %s\n\n' "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Download the candidate artifact and submit its APK to the Uptodown Developers Console after device acceptance testing. Enable the option to disable editorial uploads.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf '\nAPK URL for public repositories: https://github.com/%s/releases/download/%s/VibroGraph-arm64.apk\n'  "$GITHUB_REPOSITORY" "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+          printf '\nThis workflow verifies and prepares the selected release; publication is performed manually in Uptodown.\n' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload marketplace candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: VibroGraph-Uptodown-${{ env.RELEASE_TAG }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
