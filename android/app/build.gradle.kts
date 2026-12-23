@@ -5,8 +5,6 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-val visionBuild = System.getenv("VIBROGRAPH_VISION") == "true"
-
 val releaseSigning = mapOf(
     "storeFile" to System.getenv("VIBROGRAPH_KEYSTORE_PATH"),
     "storePassword" to System.getenv("VIBROGRAPH_STORE_PASSWORD"),
@@ -36,12 +34,7 @@ android {
 
     defaultConfig {
         applicationId = "org.vibrograph.vibrograph"
-        minSdk = if (visionBuild) 26 else 24
-        if (visionBuild) {
-            applicationIdSuffix = ".vision"
-        }
-        manifestPlaceholders["vibrographLabel"] =
-            if (visionBuild) "VibroGraph Vision" else "VibroGraph"
+        minSdk = 24
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -49,14 +42,6 @@ android {
 
     packaging {
         jniLibs.useLegacyPackaging = true
-    }
-
-    if (visionBuild) {
-        sourceSets.getByName("main").java.srcDir("src/vision/kotlin")
-        sourceSets.getByName("release").manifest.srcFile("src/vision/AndroidManifest.xml")
-        sourceSets.getByName("debug").manifest.srcFile("src/vision/AndroidManifest.xml")
-    } else {
-        sourceSets.getByName("main").java.srcDir("src/lean/kotlin")
     }
 
     signingConfigs {
@@ -73,20 +58,14 @@ android {
 
     buildTypes {
         release {
-            if (visionBuild) {
-                ndk.abiFilters.clear()
-                ndk.abiFilters.add("arm64-v8a")
-            }
             // Local and CI preview builds use the debug certificate.
             signingConfig = signingConfigs.getByName(if (useReleaseSigning) "production" else "debug")
-            proguardFiles("proguard-rules.pro")
         }
     }
 }
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
-    if (visionBuild) implementation("com.google.ai.edge.litertlm:litertlm-android:0.16.1")
 }
 
 flutter {
