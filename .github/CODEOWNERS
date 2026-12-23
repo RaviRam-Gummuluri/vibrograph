@@ -1,0 +1,5 @@
+# Repo-Admin, responsible for the entire repository
+* toraviram2003@gmail.com
+
+# Only admin can approve changes to the CODEOWNERS file itself
+/.github/CODEOWNERS toraviram2003@gmail.com
