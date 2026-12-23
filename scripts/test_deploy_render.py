@@ -32,6 +32,10 @@ class RenderDeploymentTest(unittest.TestCase):
             "serviceDetails": {
                 "url": self.config.service_url,
                 "healthCheckPath": "/ready",
+                "envSpecificDetails": {
+                    "buildCommand": "pip install -r requirements.txt",
+                    "startCommand": "uvicorn app:app --host 0.0.0.0 --port $PORT",
+                },
             },
         }
 
@@ -76,6 +80,31 @@ class RenderDeploymentTest(unittest.TestCase):
         self.assertEqual(updates, self.config.runtime)
         self.assertEqual(updates["ADMIN_ORIGINS"], "https://admin-test.vercel.app")
         self.assertEqual(sum(method == "POST" for method, *_ in calls), 1)
+
+    def test_configures_root_directory_and_health_check_before_deploy(self):
+        self.service["rootDir"] = ""
+        self.service["serviceDetails"]["healthCheckPath"] = "/"
+        self.service["serviceDetails"]["envSpecificDetails"] = {}
+        responses = [self.service, {}] + [{}] * len(self.config.runtime)
+        responses += [
+            {"id": "dep-test"},
+            {"status": "live", "commit": {"id": COMMIT}},
+            {"status": "ok", "version": VERSION, "commit": COMMIT},
+        ]
+        request = Mock(side_effect=responses)
+        deploy(self.config, COMMIT, VERSION, request=request, pause=Mock())
+        patch = request.call_args_list[1]
+        self.assertEqual(patch.args[0], "PATCH")
+        self.assertEqual(patch.kwargs["payload"], {
+            "rootDir": "services/api",
+            "serviceDetails": {
+                "healthCheckPath": "/ready",
+                "envSpecificDetails": {
+                    "buildCommand": "pip install -r requirements.txt",
+                    "startCommand": "uvicorn app:app --host 0.0.0.0 --port $PORT",
+                },
+            },
+        })
 
     def test_rejects_auto_deploy_before_updating_any_secrets(self):
         self.service["autoDeployTrigger"] = "commit"

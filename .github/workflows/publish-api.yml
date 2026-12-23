@@ -26,6 +26,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Preserve deployment automation
+        run: cp scripts/deploy_render.py "$RUNNER_TEMP/deploy_render.py"
       - uses: ./.github/actions/select-release
         id: release
         with:
@@ -52,7 +54,7 @@ jobs:
           VERCEL_ADMIN_URL: ${{ vars.VERCEL_ADMIN_URL }}
           RENDER_API_URL: ${{ vars.RENDER_API_URL }}
         run: |
-          python scripts/deploy_render.py --commit "$RELEASE_COMMIT" --version "$RELEASE_VERSION"
+          python "$RUNNER_TEMP/deploy_render.py" --commit "$RELEASE_COMMIT" --version "$RELEASE_VERSION"
           printf 'Published API v%s: %s\n' "$RELEASE_VERSION" "$RENDER_API_URL" >> "$GITHUB_STEP_SUMMARY"
 
   documentation:

@@ -143,8 +143,6 @@ def validate_service(service, config):
         raise DeploymentError(
             "The Render service must be linked to this repository and its default branch."
         )
-    if service.get("rootDir") != "services/api":
-        raise DeploymentError("Set the Render service root directory to services/api.")
     trigger = service.get("autoDeployTrigger")
     if (trigger is not None and trigger != "off") or (
         trigger is None and service.get("autoDeploy") != "no"
@@ -153,8 +151,6 @@ def validate_service(service, config):
             "Disable automatic deploys in the Render service settings."
         )
     details = service.get("serviceDetails") or {}
-    if details.get("healthCheckPath") != "/ready":
-        raise DeploymentError("Set the Render health check path to /ready.")
     if (details.get("url") or "").rstrip("/") != config.service_url:
         raise DeploymentError(
             "RENDER_API_URL does not match the selected Render service's HTTPS URL."
@@ -169,6 +165,27 @@ def deploy(
     service_endpoint = f"{RENDER_API}/services/{config.service_id}"
     service = request("GET", service_endpoint, token=config.api_key)
     validate_service(service, config)
+
+    # Configure only the linked, validated service before syncing credentials.
+    details = service.get("serviceDetails") or {}
+    changes = {}
+    if (service.get("rootDir") or "").strip("/") != "services/api":
+        changes["rootDir"] = "services/api"
+    commands = {
+        "buildCommand": "pip install -r requirements.txt",
+        "startCommand": "uvicorn app:app --host 0.0.0.0 --port $PORT",
+    }
+    current_commands = details.get("envSpecificDetails") or {}
+    service_details = {}
+    if details.get("healthCheckPath") != "/ready":
+        service_details["healthCheckPath"] = "/ready"
+    if any(current_commands.get(key) != value for key, value in commands.items()):
+        service_details["envSpecificDetails"] = commands
+    if service_details:
+        changes["serviceDetails"] = service_details
+    if changes:
+        request("PATCH", service_endpoint, token=config.api_key, payload=changes)
+        print("Render build and health check settings synchronized.")
 
     for key, value in config.runtime.items():
         request(
