@@ -1,4 +1,4 @@
-﻿name: Set up Android build
+name: Set up Android build
 description: Install the pinned Flutter, Java and Android build tools.
 runs:
   using: composite
@@ -15,11 +15,13 @@ runs:
         channel: stable
         cache: true
 
-    - name: Install Android SDK
+    - uses: android-actions/setup-android@v4
+      with:
+        packages: platform-tools platforms;android-36 build-tools;35.0.0 ndk;27.0.12077973
+
+    - name: Enable Gradle wrapper
       shell: bash
-      run: |
-        sdkmanager "platforms;android-36" "build-tools;35.0.0" "ndk;27.0.12077973"
-        chmod +x android/gradlew
+      run: chmod +x android/gradlew
 
     - name: Restore dependencies
       shell: bash

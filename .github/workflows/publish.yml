@@ -37,9 +37,17 @@ jobs:
             --pattern VibroGraph-arm64.apk --pattern SHA256SUMS.txt --dir dist
           (cd dist && sha256sum --check SHA256SUMS.txt)
 
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: build-tools;35.0.0
+
       - name: Verify APK identity and signature
         run: |
-          sdkmanager "build-tools;35.0.0"
           tools="$ANDROID_HOME/build-tools/35.0.0"
           apk=dist/VibroGraph-arm64.apk
           "$tools/apksigner" verify --print-certs "$apk" > dist/signature.txt
