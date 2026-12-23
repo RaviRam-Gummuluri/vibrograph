@@ -1,0 +1,58 @@
+﻿name: Test
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      VIBROGRAPH_CATALOG_URL: ${{ vars.VIBROGRAPH_CATALOG_URL }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-android
+
+      - name: Analyze and test Flutter
+        run: |
+          dart format --output=none --set-exit-if-changed lib test
+          flutter analyze --no-pub
+          flutter test --no-pub
+
+      - name: Build preview APK
+        run: flutter build apk --release --target-platform=android-arm64 --split-per-abi --no-pub --dart-define=VIBROGRAPH_CATALOG_URL="$VIBROGRAPH_CATALOG_URL"
+
+      - name: Verify and stage preview
+        run: |
+          apk=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          mkdir -p dist
+          cp "$apk" dist/VibroGraph-preview-arm64.apk
+          (cd dist && sha256sum VibroGraph-preview-arm64.apk > SHA256SUMS.txt)
+
+      - name: Test native encryption
+        working-directory: android
+        run: ./gradlew :app:testReleaseUnitTest
+
+      - name: Upload preview APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: VibroGraph-Preview
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
