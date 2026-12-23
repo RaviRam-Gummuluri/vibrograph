@@ -1,10 +1,10 @@
-name: Publish
+name: Publish Android APK
 
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: Existing version tag to publish (for example 1.5.0)
+      tag:
+        description: Existing master version tag (for example v1.6.1)
         required: true
         type: string
 
@@ -27,11 +27,12 @@ jobs:
     env:
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       VIBROGRAPH_CATALOG_URL: ${{ vars.VIBROGRAPH_CATALOG_URL }}
+      RENDER_API_URL: ${{ vars.RENDER_API_URL }}
     steps:
       - name: Select version
         id: selection
         env:
-          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_VERSION: ${{ inputs.tag }}
         run: |
           test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" || {
             echo "Run Publish from the repository's default branch."
@@ -51,6 +52,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Locate mobile project
+        run: |
+          if test -f apps/mobile/pubspec.yaml; then echo "MOBILE_DIR=apps/mobile" >> "$GITHUB_ENV"; else echo "MOBILE_DIR=." >> "$GITHUB_ENV"; fi
+
       - name: Validate tag and publication state
         id: state
         env:
@@ -60,7 +65,8 @@ jobs:
             echo "The selected tag is not on the default branch history."
             exit 1
           }
-          version=$(sed -n 's/^version: //p' pubspec.yaml)
+          version=$(sed -n 's/^version: //p'  "$MOBILE_DIR/pubspec.yaml")
+          if test -f version.json; then python3 scripts/version.py assert-tag "$RELEASE_TAG"; fi
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[1-9][0-9]*$ ]]
           test "v${version%+*}" = "$RELEASE_TAG" || {
             echo "The tag does not match pubspec.yaml in the selected commit."
@@ -92,10 +98,19 @@ jobs:
             printf 'previous=%s\n' "$previous" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Configure published catalogue
+        if: steps.state.outputs.published == 'false'
+        run: |
+          if [[ -z "$VIBROGRAPH_CATALOG_URL" && -n "$RENDER_API_URL" ]]; then
+            [[ "$RENDER_API_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$ ]]
+            echo "VIBROGRAPH_CATALOG_URL=${RENDER_API_URL%/}/diagrams/" >> "$GITHUB_ENV"
+          fi
+
       - uses: ./.github/actions/setup-android
         if: steps.state.outputs.published == 'false'
 
       - name: Analyze and test selected version
+        working-directory: ${{ env.MOBILE_DIR }}
         if: steps.state.outputs.published == 'false'
         run: |
           dart format --output=none --set-exit-if-changed lib test
@@ -103,6 +118,7 @@ jobs:
           flutter test --no-pub
 
       - name: Build production-signed APK
+        working-directory: ${{ env.MOBILE_DIR }}
         if: steps.state.outputs.published == 'false'
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -127,7 +143,7 @@ jobs:
           PREVIOUS_TAG: ${{ steps.state.outputs.previous }}
         run: |
           tools="$ANDROID_HOME/build-tools/35.0.0"
-          apk=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          apk="$MOBILE_DIR"/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           mkdir -p dist
           "$tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/signature.txt"
           if grep -Fq 'CN=Android Debug' "$RUNNER_TEMP/signature.txt"; then
@@ -161,7 +177,7 @@ jobs:
 
       - name: Test native encryption
         if: steps.state.outputs.published == 'false'
-        working-directory: android
+        working-directory: ${{ env.MOBILE_DIR }}/android
         run: ./gradlew :app:testReleaseUnitTest
 
       - name: Publish stable GitHub release for Obtainium

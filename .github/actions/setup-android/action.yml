@@ -21,8 +21,9 @@ runs:
 
     - name: Enable Gradle wrapper
       shell: bash
-      run: chmod +x android/gradlew
+      run: chmod +x "${GITHUB_WORKSPACE}/apps/mobile/android/gradlew"
 
     - name: Restore dependencies
       shell: bash
+      working-directory: apps/mobile
       run: flutter pub get

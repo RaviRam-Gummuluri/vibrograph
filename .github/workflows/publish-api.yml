@@ -1,0 +1,66 @@
+name: Publish API
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing master version tag (for example v1.6.1)
+        required: true
+        type: string
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-api
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/select-release
+        id: release
+        with:
+          tag: ${{ inputs.tag }}
+
+      - name: Verify API
+        working-directory: services/api
+        run: |
+          pip install -r requirements.txt
+          python -m unittest discover -s tests -v
+
+      - name: Publish selected commit to Render
+        id: deploy
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_SERVICE_ID: ${{ secrets.RENDER_SERVICE_ID }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          VERCEL_ADMIN_URL: ${{ vars.VERCEL_ADMIN_URL }}
+          RENDER_API_URL: ${{ vars.RENDER_API_URL }}
+        run: |
+          python scripts/deploy_render.py --commit "$RELEASE_COMMIT" --version "$RELEASE_VERSION"
+          printf 'Published API v%s: %s\n' "$RELEASE_VERSION" "$RENDER_API_URL" >> "$GITHUB_STEP_SUMMARY"
+
+  documentation:
+    needs: publish
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/publish-docs.yml
+    with:
+      tag: ${{ inputs.tag }}

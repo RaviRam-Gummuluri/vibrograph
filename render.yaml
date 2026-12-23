@@ -1,0 +1,13 @@
+# Deployments are controlled by GitHub Actions.
+services:
+  - type: web
+    name: vibrograph-api
+    runtime: python
+    region: singapore
+    plan: free
+    branch: main
+    rootDir: services/api
+    autoDeployTrigger: 'off'
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /ready

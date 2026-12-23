@@ -2,6 +2,13 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      next_bump:
+        description: Next development version increment
+        type: choice
+        required: true
+        default: minor
+        options: [patch, minor, major]
 
 permissions:
   contents: read
@@ -17,50 +24,37 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    defaults:
-      run:
-        shell: bash
     env:
       GH_TOKEN: ${{ github.token }}
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      NEXT_BUMP: ${{ inputs.next_bump }}
     steps:
       - name: Require the default branch
-        run: |
-          test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" || {
-            echo "Run Release from the repository's default branch."
-            exit 1
-          }
+        run: test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
 
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Create version tag
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Create master release tag
         id: version
         run: |
-          version=$(sed -n 's/^version: //p' pubspec.yaml)
-          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\+([1-9][0-9]*)$ ]] || {
-            echo "Expected version: MAJOR.MINOR.PATCH+BUILD in pubspec.yaml."
-            exit 1
-          }
-          major=${BASH_REMATCH[1]}
-          minor=${BASH_REMATCH[2]}
-          patch=${BASH_REMATCH[3]}
-          build=${BASH_REMATCH[4]}
-          tag="v${version%+*}"
-          next="$major.$minor.$((patch + 1))+$((build + 1))"
+          set -euo pipefail
+          version=$(python scripts/version.py show --format flutter)
+          tag=$(python scripts/version.py show --format tag)
+          next=$(python scripts/version.py next "$NEXT_BUMP")
           printf 'current=%s\ntag=%s\nnext=%s\n' "$version" "$tag" "$next" >> "$GITHUB_OUTPUT"
 
           git fetch origin "$DEFAULT_BRANCH" --tags
           if git show-ref --verify --quiet "refs/tags/$tag"; then
-            # Recover a tag creation whose version bump did not finish.
             git merge-base --is-ancestor "$tag^{commit}" "$GITHUB_SHA"
-            tagged_version=$(git show "$tag:pubspec.yaml" | sed -n 's/^version: //p')
-            test "$tagged_version" = "$version" || {
-              echo "The existing tag has a different build number."
-              exit 1
-            }
-            echo "Tag $tag already exists. Resuming version bump."
+            tagged_version=$(git show "$tag:version.json" | python -c 'import json,sys; v=json.load(sys.stdin); print("{}+{}".format(v["version"],v["androidBuild"]))')
+            test "$tagged_version" = "$version"
+            echo "Tag $tag already exists. Resuming the version bump."
           else
             test "$(git rev-parse FETCH_HEAD)" = "$GITHUB_SHA" || {
               echo "The default branch advanced. Run Release again from its latest commit."
@@ -70,15 +64,16 @@ jobs:
             git push origin "refs/tags/$tag"
           fi
 
-      - name: Bump development version
+      - name: Advance all development versions
         env:
           RELEASED_VERSION: ${{ steps.version.outputs.current }}
           NEXT_VERSION: ${{ steps.version.outputs.next }}
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: |
+          set -euo pipefail
           git fetch origin "$DEFAULT_BRANCH"
           git switch -C release-version-bump FETCH_HEAD
-          current=$(sed -n 's/^version: //p' pubspec.yaml)
+          current=$(python scripts/version.py show --format flutter)
           if [[ "$current" == "$NEXT_VERSION" ]]; then
             echo "Version already bumped to $NEXT_VERSION."
             exit 0
@@ -87,20 +82,20 @@ jobs:
             echo "Version changed to $current. Review the version bump manually."
             exit 1
           }
-          sed -i "s/^version: .*/version: $NEXT_VERSION/" pubspec.yaml
+          test "$(python scripts/version.py bump "$NEXT_BUMP")" = "$NEXT_VERSION"
+          python scripts/version.py check
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add pubspec.yaml
-          git commit -m "chore: bump version to $NEXT_VERSION after tagging $RELEASE_TAG"
+          git add version.json apps/mobile/pubspec.yaml apps/admin/package.json apps/admin/package-lock.json services/api/VERSION
+          git commit -m "chore: bump master version to $NEXT_VERSION after tagging $RELEASE_TAG"
           if git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"; then
-            printf 'Tagged %s and bumped pubspec.yaml to %s.\n' "$RELEASE_TAG" "$NEXT_VERSION" >> "$GITHUB_STEP_SUMMARY"
+            printf 'Tagged %s and bumped all development versions to %s.\n' "$RELEASE_TAG" "$NEXT_VERSION" >> "$GITHUB_STEP_SUMMARY"
           else
-            # Respect required PR reviews and branch protection.
             bump_branch="automation/version-$RELEASE_TAG"
             existing=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$bump_branch" --base "$DEFAULT_BRANCH" --state open --json number --jq '.[0].number // empty')
             if git ls-remote --exit-code --heads origin "$bump_branch" >/dev/null; then
               git fetch origin "refs/heads/$bump_branch"
-              branch_version=$(git show FETCH_HEAD:pubspec.yaml | sed -n 's/^version: //p')
+              branch_version=$(git show FETCH_HEAD:version.json | python -c 'import json,sys; v=json.load(sys.stdin); print("{}+{}".format(v["version"],v["androidBuild"]))')
               test "$branch_version" = "$NEXT_VERSION" || {
                 echo "Existing version bump branch has a different version."
                 exit 1
@@ -110,8 +105,9 @@ jobs:
             fi
             if [[ -z "$existing" ]]; then
               gh pr create --repo "$GITHUB_REPOSITORY" --head "$bump_branch" --base "$DEFAULT_BRANCH" \
-                --title "chore: bump version to $NEXT_VERSION" \
+                --title "chore: bump master version to $NEXT_VERSION" \
                 --body "Tag $RELEASE_TAG was created. Merge this version bump before the next release."
             fi
             printf 'Tagged %s. Merge the version bump PR to advance to %s.\n' "$RELEASE_TAG" "$NEXT_VERSION" >> "$GITHUB_STEP_SUMMARY"
           fi
+          printf 'Publish the APK, API or admin separately using tag %s.\n' "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"

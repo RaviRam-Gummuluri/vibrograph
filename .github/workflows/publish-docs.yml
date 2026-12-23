@@ -1,0 +1,89 @@
+name: Publish API Documentation
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing master version tag (for example v1.6.1)
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pages: read
+    env:
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      REQUESTED_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - uses: actions/configure-pages@v5
+
+      - name: Generate schemas from master release tags
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_NAME" = "$DEFAULT_BRANCH"
+          selected="v${REQUESTED_TAG#v}"
+          semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          [[ "$selected" =~ $semver ]]
+          git merge-base --is-ancestor "$selected^{commit}" "origin/$DEFAULT_BRANCH"
+          git cat-file -e "$selected:version.json" || {
+            echo "This tag predates the shared master API version."
+            exit 1
+          }
+          site="$RUNNER_TEMP/pages-site"
+          mkdir -p "$site"
+          while IFS= read -r tag; do
+            [[ "$tag" =~ $semver ]] || continue
+            git merge-base --is-ancestor "$tag^{commit}" "origin/$DEFAULT_BRANCH" || continue
+            git cat-file -e "$tag:version.json" 2>/dev/null || continue
+            work="$RUNNER_TEMP/api-docs-$tag"
+            mkdir -p "$work/source"
+            git archive "$tag" version.json services/api | tar -x -C "$work/source"
+            python -m venv "$work/venv"
+            "$work/venv/bin/python" -m pip install -r "$work/source/services/api/requirements.txt"
+            "$work/venv/bin/python" scripts/export_openapi.py export --source "$work/source" --output "$site/$tag" --tag "$tag"
+          done < <(git tag --list 'v*' --sort=version:refname)
+          python scripts/export_openapi.py index --output "$site" --tag "$selected"
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ runner.temp }}/pages-site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment

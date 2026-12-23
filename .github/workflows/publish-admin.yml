@@ -1,0 +1,88 @@
+name: Publish Admin Web App
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing master version tag (for example v1.6.1)
+        required: true
+        type: string
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-admin
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: '22'
+      - uses: ./.github/actions/select-release
+        id: release
+        with:
+          tag: ${{ inputs.tag }}
+
+      - name: Verify admin
+        working-directory: apps/admin
+        run: |
+          npm ci
+          npm test
+
+      - name: Install Vercel CLI
+        run: npm install --global vercel@latest
+
+      - name: Build and publish to Vercel
+        id: deploy
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          ADMIN_URL: ${{ vars.VERCEL_ADMIN_URL }}
+          VITE_API_URL: ${{ vars.RENDER_API_URL }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          PROTECTION_BYPASS: ${{ secrets.VERCEL_PROTECTION_BYPASS }}
+        run: |
+          set -euo pipefail
+          test -n "$VERCEL_ORG_ID" && test -n "$VERCEL_PROJECT_ID" && test -n "$VERCEL_TOKEN"
+          origin='^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$'
+          [[ "$ADMIN_URL" =~ $origin && "$VITE_API_URL" =~ $origin ]]
+          export VITE_API_URL="${VITE_API_URL%/}"
+          admin_url="${ADMIN_URL%/}"
+
+          vercel pull --yes --environment=production
+          vercel build --prod
+          test "$(jq -er .version .vercel/output/static/version.json)" = "$RELEASE_VERSION"
+          test "$(jq -er .apiUrl .vercel/output/static/version.json)" = "$VITE_API_URL"
+          url=$(vercel deploy --prebuilt --prod --yes)
+          [[ "$url" == https://* ]]
+
+          headers=()
+          if [[ -n "$PROTECTION_BYPASS" ]]; then
+            headers=(-H "x-vercel-protection-bypass: $PROTECTION_BYPASS")
+          fi
+          verified=false
+          for attempt in {1..12}; do
+            if response=$(curl --fail --silent --show-error --max-time 20 "${headers[@]}" "$admin_url/version.json"); then
+              if jq -e --arg version "$RELEASE_VERSION" --arg api "$VITE_API_URL" '.version == $version and .apiUrl == $api' <<< "$response" >/dev/null; then
+                verified=true
+                break
+              fi
+            fi
+            sleep 5
+          done
+          test "$verified" = true
+          echo "url=$admin_url" >> "$GITHUB_OUTPUT"
+          printf 'Published admin %s: %s\nAPI: %s\nDeployment: %s\n' "$RELEASE_TAG" "$admin_url" "$VITE_API_URL" "$url" >> "$GITHUB_STEP_SUMMARY"

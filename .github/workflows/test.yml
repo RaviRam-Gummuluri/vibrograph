@@ -12,40 +12,156 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  checks:
+  automation:
+    name: Version and workflow checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check master version and automation tests
+        run: |
+          python scripts/version.py check
+          python -m unittest discover -s scripts -v
+      - name: Validate GitHub Actions workflows
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --fail --silent --show-error --location \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8' "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes=
+
+  web-api:
+    name: Admin, API and browser integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: vibrograph_test
+          POSTGRES_PASSWORD: integration-only-password
+          POSTGRES_DB: vibrograph_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U vibrograph_test -d vibrograph_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/admin/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: services/api/requirements.txt
+
+      - name: Test Python API
+        working-directory: services/api
+        run: |
+          pip install -r requirements.txt
+          python -m unittest discover -s tests -v
+
+      - name: Test API with PostgreSQL
+        working-directory: services/api
+        env:
+          RENDER: 'true'
+          VIBROGRAPH_TEST_POSTGRES_URL: postgresql://vibrograph_test:integration-only-password@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/vibrograph_test
+        run: python -m unittest discover -s tests -v
+
+      - name: Test admin and install integration browser
+        working-directory: apps/admin
+        run: |
+          npm ci
+          npm test
+          npx playwright install --with-deps chromium
+
+      - name: Test admin-to-API publication flow
+        working-directory: apps/admin
+        env:
+          VIBROGRAPH_CONTRACT_DIR: ${{ runner.temp }}/catalog-contract
+        run: npm run test:integration
+
+      - name: Upload published catalogue contract
+        uses: actions/upload-artifact@v4
+        with:
+          name: Integration-Catalog
+          path: ${{ runner.temp }}/catalog-contract/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload browser failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Browser-Integration-Failures
+          path: apps/admin/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Generate API documentation preview
+        run: |
+          tag=$(python scripts/version.py show --format tag)
+          python scripts/export_openapi.py export --source . --output "$RUNNER_TEMP/api-docs/$tag" --tag "$tag"
+          python scripts/export_openapi.py index --output "$RUNNER_TEMP/api-docs" --tag "$tag"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: API-Documentation-Preview
+          path: ${{ runner.temp }}/api-docs/
+          if-no-files-found: error
+
+  mobile:
+    name: Android and Flutter
     runs-on: ubuntu-latest
     timeout-minutes: 35
-    defaults:
-      run:
-        shell: bash
     env:
       VIBROGRAPH_CATALOG_URL: ${{ vars.VIBROGRAPH_CATALOG_URL }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-
       - uses: ./.github/actions/setup-android
 
+      - name: Check master version
+        run: python3 scripts/version.py check
+
       - name: Analyze and test Flutter
+        working-directory: apps/mobile
         run: |
-          dart format --output=none --set-exit-if-changed lib test
+          dart format --output=none --set-exit-if-changed lib test integration
           flutter analyze --no-pub
-          flutter test --no-pub
+          flutter test --no-pub --concurrency=2
 
       - name: Build preview APK
+        working-directory: apps/mobile
         run: flutter build apk --release --target-platform=android-arm64 --split-per-abi --no-pub --dart-define=VIBROGRAPH_CATALOG_URL="$VIBROGRAPH_CATALOG_URL"
 
       - name: Verify and stage preview
         run: |
-          apk=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          apk=apps/mobile/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$apk"
+          version=$(python3 scripts/version.py show)
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" | grep -F "versionName='$version'"
           mkdir -p dist
           cp "$apk" dist/VibroGraph-preview-arm64.apk
           (cd dist && sha256sum VibroGraph-preview-arm64.apk > SHA256SUMS.txt)
 
       - name: Test native encryption
-        working-directory: android
+        working-directory: apps/mobile/android
         run: ./gradlew :app:testReleaseUnitTest
 
       - name: Upload preview APK
@@ -55,3 +171,27 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 14
+
+  catalogue-contract:
+    name: Published catalogue to mobile integration
+    needs: web-api
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.7'
+          channel: stable
+          cache: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: Integration-Catalog
+          path: ${{ runner.temp }}/catalog-contract
+      - name: Download and reopen published API packages
+        working-directory: apps/mobile
+        run: |
+          flutter pub get
+          flutter test integration/catalog_contract_test.dart --no-pub --dart-define=VIBROGRAPH_CONTRACT_DIR="$RUNNER_TEMP/catalog-contract"
