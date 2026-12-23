@@ -1,76 +1,182 @@
-name: Publish to Uptodown
+name: Publish
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Existing stable GitHub release version (for example 1.5.1)
+        description: Existing version tag to publish (for example 1.5.0)
         required: true
         type: string
 
 permissions:
   contents: read
 
+concurrency:
+  group: vibrograph-publish
+  cancel-in-progress: false
+
 jobs:
-  prepare:
+  publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 40
+    permissions:
+      contents: write
     defaults:
       run:
         shell: bash
     env:
-      GH_TOKEN: ${{ github.token }}
-      RELEASE_VERSION: ${{ inputs.version }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      VIBROGRAPH_CATALOG_URL: ${{ vars.VIBROGRAPH_CATALOG_URL }}
     steps:
-      - name: Select approved release
+      - name: Select version
+        id: selection
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
-          RELEASE_TAG="v${RELEASE_VERSION#v}"
-          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
-            echo "Enter a release version such as 1.5.1."
+          test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" || {
+            echo "Run Publish from the repository's default branch."
             exit 1
           }
-          printf 'RELEASE_TAG=%s\n' "$RELEASE_TAG" >> "$GITHUB_ENV"
-          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --json isDraft,isPrerelease,tagName |
-            jq -e --arg tag "$RELEASE_TAG" '.tagName == $tag and (.isDraft | not) and (.isPrerelease | not)'
-          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
-            --pattern VibroGraph-arm64.apk --pattern SHA256SUMS.txt --dir dist
-          (cd dist && sha256sum --check SHA256SUMS.txt)
+          tag="v${RELEASE_VERSION#v}"
+          [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || {
+            echo "Enter a version such as 1.5.0."
+            exit 1
+          }
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          printf 'RELEASE_TAG=%s\n' "$tag" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v4
         with:
-          distribution: temurin
-          java-version: '17'
+          ref: refs/tags/${{ steps.selection.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
 
-      - uses: android-actions/setup-android@v4
-        with:
-          packages: build-tools;35.0.0
+      - name: Validate tag and publication state
+        id: state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor HEAD "refs/remotes/origin/$DEFAULT_BRANCH" || {
+            echo "The selected tag is not on the default branch history."
+            exit 1
+          }
+          version=$(sed -n 's/^version: //p' pubspec.yaml)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+\+[1-9][0-9]*$ ]]
+          test "v${version%+*}" = "$RELEASE_TAG" || {
+            echo "The tag does not match pubspec.yaml in the selected commit."
+            exit 1
+          }
 
-      - name: Verify APK identity and signature
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets > "$RUNNER_TEMP/release-state.json"; then
+            if jq -e '(.isDraft | not) and (.isPrerelease | not)' "$RUNNER_TEMP/release-state.json" >/dev/null; then
+              jq -e '([.assets[].name] | index("VibroGraph-arm64.apk") != null) and ([.assets[].name] | index("SHA256SUMS.txt") != null)' "$RUNNER_TEMP/release-state.json"
+              echo "published=true" >> "$GITHUB_OUTPUT"
+              echo "$RELEASE_TAG is already published." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            jq -e '.isDraft' "$RUNNER_TEMP/release-state.json" >/dev/null || {
+              echo "An existing prerelease must be reviewed before promotion."
+              exit 1
+            }
+            echo "draft=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "published=false" >> "$GITHUB_OUTPUT"
+
+          previous=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | sort -V | tail -n 1)
+          if [[ -n "$previous" ]]; then
+            test "$(printf '%s\n' "$previous" "$RELEASE_TAG" | sort -V | tail -n 1)" = "$RELEASE_TAG" || {
+              echo "Choose a version newer than the latest published release ($previous)."
+              exit 1
+            }
+            printf 'previous=%s\n' "$previous" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: ./.github/actions/setup-android
+        if: steps.state.outputs.published == 'false'
+
+      - name: Analyze and test selected version
+        if: steps.state.outputs.published == 'false'
+        run: |
+          dart format --output=none --set-exit-if-changed lib test
+          flutter analyze --no-pub
+          flutter test --no-pub
+
+      - name: Build production-signed APK
+        if: steps.state.outputs.published == 'false'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          VIBROGRAPH_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          VIBROGRAPH_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          VIBROGRAPH_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          test -n "$KEYSTORE_BASE64" && test -n "$VIBROGRAPH_STORE_PASSWORD" && test -n "$VIBROGRAPH_KEY_ALIAS" && test -n "$VIBROGRAPH_KEY_PASSWORD" || {
+            echo "Configure the four Android signing secrets before publishing."
+            exit 1
+          }
+          umask 077
+          export VIBROGRAPH_KEYSTORE_PATH="$RUNNER_TEMP/vibrograph-release.jks"
+          trap 'rm -f "$VIBROGRAPH_KEYSTORE_PATH"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$VIBROGRAPH_KEYSTORE_PATH"
+          flutter build apk --release --target-platform=android-arm64 --split-per-abi --no-pub --dart-define=VIBROGRAPH_CATALOG_URL="$VIBROGRAPH_CATALOG_URL"
+
+      - name: Verify APK identity, signature and update compatibility
+        if: steps.state.outputs.published == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_TAG: ${{ steps.state.outputs.previous }}
         run: |
           tools="$ANDROID_HOME/build-tools/35.0.0"
-          apk=dist/VibroGraph-arm64.apk
-          "$tools/apksigner" verify --print-certs "$apk" > dist/signature.txt
-          if grep -Fq 'CN=Android Debug' dist/signature.txt; then
+          apk=build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          mkdir -p dist
+          "$tools/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/signature.txt"
+          if grep -Fq 'CN=Android Debug' "$RUNNER_TEMP/signature.txt"; then
             echo "A production-signed APK is required."
             exit 1
           fi
           package=$("$tools/aapt" dump badging "$apk" | sed -n '/^package:/p')
           grep -Fq "name='org.vibrograph.vibrograph'" <<< "$package"
           grep -Fq "versionName='${RELEASE_TAG#v}'" <<< "$package"
-          printf '%s\n' "$package" > dist/package.txt
+          if [[ -n "$PREVIOUS_TAG" ]]; then
+            gh release download "$PREVIOUS_TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern VibroGraph-arm64.apk --dir "$RUNNER_TEMP/previous"
+            previous="$RUNNER_TEMP/previous/VibroGraph-arm64.apk"
+            "$tools/apksigner" verify --print-certs "$previous" > "$RUNNER_TEMP/previous-signature.txt"
+            grep 'certificate SHA-256 digest:' "$RUNNER_TEMP/signature.txt" > "$RUNNER_TEMP/cert.txt"
+            grep 'certificate SHA-256 digest:' "$RUNNER_TEMP/previous-signature.txt" > "$RUNNER_TEMP/previous-cert.txt"
+            cmp "$RUNNER_TEMP/cert.txt" "$RUNNER_TEMP/previous-cert.txt" || {
+              echo "Signing certificate differs from the previous published APK."
+              exit 1
+            }
+            previous_package=$("$tools/aapt" dump badging "$previous" | sed -n '/^package:/p')
+            code=$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<< "$package")
+            previous_code=$(sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p" <<< "$previous_package")
+            test "$code" -gt "$previous_code" || {
+              echo "The Android version code must increase."
+              exit 1
+            }
+          fi
+          cp "$apk" dist/VibroGraph-arm64.apk
+          (cd dist && sha256sum VibroGraph-arm64.apk > SHA256SUMS.txt)
 
-      - name: Prepare upload instructions
+      - name: Test native encryption
+        if: steps.state.outputs.published == 'false'
+        working-directory: android
+        run: ./gradlew :app:testReleaseUnitTest
+
+      - name: Publish stable GitHub release for Obtainium
+        if: steps.state.outputs.published == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXISTING_DRAFT: ${{ steps.state.outputs.draft }}
         run: |
-          printf '# Uptodown candidate %s\n\n' "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
-          printf 'Download the candidate artifact and submit its APK to the Uptodown Developers Console after device acceptance testing. Enable the option to disable editorial uploads.\n' >> "$GITHUB_STEP_SUMMARY"
-          printf '\nAPK URL for public repositories: https://github.com/%s/releases/download/%s/VibroGraph-arm64.apk\n'  "$GITHUB_REPOSITORY" "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
-          printf '\nThis workflow verifies and prepares the selected release; publication is performed manually in Uptodown.\n' >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload marketplace candidate
-        uses: actions/upload-artifact@v4
-        with:
-          name: VibroGraph-Uptodown-${{ env.RELEASE_TAG }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 30
+          if [[ "$EXISTING_DRAFT" == "true" ]]; then
+            gh release upload "$RELEASE_TAG" dist/VibroGraph-arm64.apk dist/SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
+          else
+            gh release create "$RELEASE_TAG" dist/VibroGraph-arm64.apk dist/SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --latest
+          fi
+          printf 'Published %s for Obtainium.\n\n' "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+          printf 'https://github.com/%s/releases/tag/%s\n' "$GITHUB_REPOSITORY" "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
